@@ -9,8 +9,8 @@ import (
 	"github.com/grandcat/zeroconf"
 	"github.com/jimjibone/log"
 	"github.com/jimjibone/wh/v2/bridges"
-	"github.com/jimjibone/woodhouse-shelly/shelly_v1"
-	"github.com/jimjibone/woodhouse-shelly/shelly_v2"
+	"github.com/woodhouseio/woodhouse-shelly/shelly_v1"
+	"github.com/woodhouseio/woodhouse-shelly/shelly_v2"
 )
 
 func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge) error {

@@ -1,4 +1,4 @@
-module github.com/jimjibone/woodhouse-shelly
+module github.com/woodhouseio/woodhouse-shelly
 
 go 1.26.3
 
