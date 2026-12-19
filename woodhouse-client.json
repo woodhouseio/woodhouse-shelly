@@ -1,0 +1,31 @@
+{
+  "id": "woodhouse-shelly",
+  "name": "Shelly",
+  "kind": "bridge",
+  "description": "Bridge Shelly devices into Woodhouse: finds Gen 1 and Gen 2 devices on the local network by mDNS. Supports the Shelly Dimmer 2, Plus 1PM, Plus 2PM and Plus Plug UK.",
+  "core_api": ">=2.0 <3",
+  "permissions": {
+    "network": "host",
+    "devices": [],
+    "ports": []
+  },
+  "config_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "debug": {
+        "title": "Debug logging",
+        "description": "Log extra detail for troubleshooting.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "companions": [],
+  "discover": {
+    "usb": [],
+    "mdns": [],
+    "ssdp": []
+  }
+}

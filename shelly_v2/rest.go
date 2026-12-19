@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
+	"time"
 )
+
+// restClient is used for all REST requests. The timeout keeps an unreachable
+// device from blocking discovery, and so shutdown, for the OS connect timeout.
+var restClient = &http.Client{Timeout: 10 * time.Second}
 
 type Rest struct {
 	IP string
@@ -29,7 +34,7 @@ func (r Rest) GetShelly() (Shelly, error) {
 	if err != nil {
 		return Shelly{}, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := restClient.Do(req)
 	if err != nil {
 		return Shelly{}, err
 	}

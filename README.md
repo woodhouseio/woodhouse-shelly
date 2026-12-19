@@ -29,20 +29,44 @@ connection; restart the bridge after changing an input type or adding components
 woodhouse-shelly --store <path> --addr <woodhouse-server-addr>
 ```
 
+`--addr` can be left out when `WOODHOUSE_CORE_ADDR` is set (see "Installing from Woodhouse").
+
 Key flags:
 
-- `--store` (required) — path to local storage for pairing/config state
-- `--addr` (required) — Woodhouse server address
-- `--id` — bridge ID (default `shelly`)
-- `--debug` / `-v` — enable debug logging
+- `--store` (required) - path to local storage for pairing/config state
+- `--addr` - Woodhouse server address (default `$WOODHOUSE_CORE_ADDR`; one of the two is required)
+- `--id` - bridge ID (default `$WOODHOUSE_CLIENT_ID`, else `shelly`)
+- `--debug` / `-v` - enable debug logging
+
+### Installing from Woodhouse
+
+woodhouse-core can install this bridge as a container from its client store,
+and asks for the settings in `woodhouse-client.json` (`config_schema`). The
+container needs host networking, because devices are found by mDNS on the
+host's networks. Inside the container the bridge reads its configuration from
+the environment:
+
+| Variable | Meaning |
+|---|---|
+| `WOODHOUSE_CORE_ADDR` | core address, e.g. `unix:///run/woodhouse/core.sock`; used when `--addr` is not given |
+| `WOODHOUSE_CLIENT_ID` | bridge ID; used when `--id` is not given (else `shelly`) |
+| `WOODHOUSE_PAIR_TOKEN_FILE` | file holding the install token, so the bridge pairs without a manual comparison |
+| `WOODHOUSE_CLIENT_CONFIG` | JSON of the settings entered at install: `debug` (bool) |
+
+A flag set on the command line wins over `WOODHOUSE_CLIENT_CONFIG`, which wins
+over the built-in default.
+
+The bridge stops cleanly on SIGINT and SIGTERM.
 
 ## Taskfile tasks
 
-- `task build` — build the bridge binary into `build-<os>-<arch>/`
-- `task run` — build and run the bridge (extra args after `--` are passed through)
-- `task init-deploy` — create/populate `.env` with the deploy variables (`DEPLOY_HOST`,
+- `task build` - build the bridge binary into `build-<os>-<arch>/`
+- `task test` - run the tests
+- `task image` - build the container image on `IMAGE_HOST` (from `.env`) with podman, without pushing
+- `task run` - build and run the bridge (extra args after `--` are passed through)
+- `task init-deploy` - create/populate `.env` with the deploy variables (`DEPLOY_HOST`,
   `DEPLOY_USER`, `DEPLOY_DIR`, `DEPLOY_GOOS`, `DEPLOY_GOARCH`)
-- `task deploy` — build for the configured deploy target, rsync it to the remote host, and
+- `task deploy` - build for the configured deploy target, rsync it to the remote host, and
   restart its systemd service
 
 `build-component` and `build-and-deploy-component` are internal helpers shared by the tasks

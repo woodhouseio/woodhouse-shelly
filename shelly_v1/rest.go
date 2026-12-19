@@ -10,6 +10,10 @@ import (
 	"github.com/jimjibone/log"
 )
 
+// restClient is used for all REST requests. The timeout keeps an unreachable
+// device from blocking discovery, and so shutdown, for the OS connect timeout.
+var restClient = &http.Client{Timeout: 10 * time.Second}
+
 type Rest struct {
 	ip          string
 	minBackoff  time.Duration
@@ -35,7 +39,7 @@ func (r *Rest) GetShelly() (Shelly, error) {
 	if err != nil {
 		return Shelly{}, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := restClient.Do(req)
 	if err != nil {
 		return Shelly{}, err
 	}
@@ -59,7 +63,7 @@ func (r *Rest) GetStatus() (DeviceStatus, error) {
 	if err != nil {
 		return DeviceStatus{}, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := restClient.Do(req)
 	if err != nil {
 		return DeviceStatus{}, err
 	}
@@ -83,7 +87,7 @@ func (r *Rest) GetSettings() (DeviceSettings, error) {
 	if err != nil {
 		return DeviceSettings{}, err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := restClient.Do(req)
 	if err != nil {
 		return DeviceSettings{}, err
 	}
@@ -110,7 +114,7 @@ func (r *Rest) GetJSON(endpoint string, v interface{}) error {
 	if err != nil {
 		return err
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := restClient.Do(req)
 	if err != nil {
 		return err
 	}

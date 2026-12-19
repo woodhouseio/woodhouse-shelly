@@ -19,7 +19,8 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 	log.Infof("shelly started")
 	defer log.Infof("shelly finished")
 
-	// Use mDNS to discover Shelly devices.
+	// Use mDNS to discover Shelly devices. The browse goroutine stops when
+	// ctx is cancelled.
 	entries := make(chan *zeroconf.ServiceEntry)
 	go func() {
 		for {
@@ -37,8 +38,21 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 					log.Errorf("failed to discover devices: %s", err)
 				} else {
 					// Wait for all entries to arrive and send them to the main loop.
-					for entry := range ch {
-						entries <- entry
+				browse:
+					for {
+						select {
+						case <-ctx.Done():
+							break browse
+						case entry, ok := <-ch:
+							if !ok {
+								break browse
+							}
+							select {
+							case entries <- entry:
+							case <-ctx.Done():
+								break browse
+							}
+						}
 					}
 				}
 			}
@@ -112,6 +126,10 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 
 		case <-ticker.C:
 			for hostname, ip := range retryList {
+				// Each attempt can take a while; stop promptly on shutdown.
+				if ctx.Err() != nil {
+					break
+				}
 				log.Infof("retrying connection to %s at %s", hostname, ip)
 				if !discover(ip, hostname) {
 					delete(retryList, hostname)
