@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -22,51 +24,9 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 	// Use mDNS to discover Shelly devices. The browse goroutine stops when
 	// ctx is cancelled.
 	entries := make(chan *zeroconf.ServiceEntry)
-	go func() {
-		for {
-			ctx2, cancel := context.WithTimeout(ctx, time.Minute)
-
-			resolver, err := zeroconf.NewResolver(nil)
-			if err != nil {
-				log.Errorf("failed to start discovering devices: %s", err)
-			} else {
-				// Browse for devices for a minute. The Browse method doesn't resend
-				// query packets so we restart the browse so that it does resend them.
-				ch := make(chan *zeroconf.ServiceEntry, 5)
-				err := resolver.Browse(ctx2, "_http._tcp", ".local", ch)
-				if err != nil {
-					log.Errorf("failed to discover devices: %s", err)
-				} else {
-					// Wait for all entries to arrive and send them to the main loop.
-				browse:
-					for {
-						select {
-						case <-ctx.Done():
-							break browse
-						case entry, ok := <-ch:
-							if !ok {
-								break browse
-							}
-							select {
-							case entries <- entry:
-							case <-ctx.Done():
-								break browse
-							}
-						}
-					}
-				}
-			}
-
-			cancel()
-
-			// Check if the main context has been closed.
-			select {
-			case <-ctx.Done():
-				return
-			default:
-			}
-		}
-	}()
+	go browseLoop(ctx, func(ctx context.Context) error {
+		return browseOnce(ctx, entries)
+	}, minBrowseRetry, maxBrowseRetry)
 
 	devices_v1 := make(map[string]shelly_v1.Device)
 	devices_v2 := make(map[string]shelly_v2.Device)
@@ -151,6 +111,65 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 			}
 		}
 	}
+}
+
+const (
+	// browseTime is how long one browse lasts. Browse does not resend its
+	// query, so browsing again is what makes devices answer again.
+	browseTime = time.Minute
+
+	// After a failed browse, wait minBrowseRetry, doubling up to
+	// maxBrowseRetry while it keeps failing.
+	minBrowseRetry = 5 * time.Second
+	maxBrowseRetry = 5 * time.Minute
+)
+
+// browseLoop calls browse until ctx is cancelled. A browse that fails is
+// retried after a wait that doubles from minRetry up to maxRetry, so that an
+// mDNS socket that cannot be opened does not spin; a browse that succeeds
+// resets the wait.
+func browseLoop(ctx context.Context, browse func(context.Context) error, minRetry, maxRetry time.Duration) {
+	wait := minRetry
+	for ctx.Err() == nil {
+		if err := browse(ctx); err != nil {
+			log.Errorf("failed to discover devices: %s (retrying in %s)", err, wait)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			wait = min(wait*2, maxRetry)
+			continue
+		}
+		wait = minRetry
+	}
+}
+
+// browseOnce browses for _http._tcp services for browseTime and sends what it
+// finds to entries.
+func browseOnce(ctx context.Context, entries chan<- *zeroconf.ServiceEntry) error {
+	ctx, cancel := context.WithTimeout(ctx, browseTime)
+	defer cancel()
+
+	resolver, err := zeroconf.NewResolver(nil)
+	if err != nil {
+		return fmt.Errorf("start mDNS: %w", err)
+	}
+	ch := make(chan *zeroconf.ServiceEntry, 5)
+	if err := resolver.Browse(ctx, "_http._tcp", ".local", ch); err != nil {
+		return fmt.Errorf("browse: %w", err)
+	}
+	// Browse closes ch when ctx ends, or earlier if its sockets fail.
+	for entry := range ch {
+		select {
+		case entries <- entry:
+		case <-ctx.Done():
+		}
+	}
+	if ctx.Err() == nil {
+		return errors.New("browse ended early")
+	}
+	return nil
 }
 
 func handleDiscovery(ip, hostname string, client *bridges.Bridge) (device_v1 shelly_v1.Device, device_v2 shelly_v2.Device, retry bool) {
