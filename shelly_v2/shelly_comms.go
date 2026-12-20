@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sort"
 	"sync"
@@ -191,7 +192,7 @@ func (dev *ShellyComms) run(ctx context.Context) {
 
 	for {
 		// Try to connect.
-		err := dev.connect()
+		err := dev.connect(ctx)
 		if err != nil {
 			dev.log.Errorf("failed to connect: %s", err)
 
@@ -221,12 +222,30 @@ func (dev *ShellyComms) run(ctx context.Context) {
 	}
 }
 
-func (dev *ShellyComms) connect() (err error) {
-	var conn *websocket.Conn
-	conn, _, err = websocket.DefaultDialer.Dial(fmt.Sprintf("ws://%s/rpc", dev.ip), nil)
+func (dev *ShellyComms) connect(ctx context.Context) (err error) {
+	// The websocket handshake ignores cancellation of ctx, so also close the
+	// network connection when ctx is done while dialling.
+	var stopDialWatch func() bool
+	dialer := *websocket.DefaultDialer
+	dialer.NetDialContext = func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+		nc, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(dialCtx, network, addr)
+		if err == nil {
+			stopDialWatch = context.AfterFunc(ctx, func() { nc.Close() })
+		}
+		return nc, err
+	}
+	conn, _, err := dialer.DialContext(ctx, fmt.Sprintf("ws://%s/rpc", dev.ip), nil)
+	if stopDialWatch != nil {
+		stopDialWatch()
+	}
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
 	}
+
+	// The reads below have no deadline, so close the conn if ctx is done
+	// before the connection is handed over to run.
+	stopWatch := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopWatch()
 
 	// Close the conn on error.
 	defer func() {
@@ -340,6 +359,15 @@ func (dev *ShellyComms) recv(ctx context.Context) {
 	dev.log.Debugf("recv started")
 	defer dev.log.Debugf("recv finished")
 
+	// disconnect clears dev.conn when ctx is cancelled, so keep our own
+	// reference.
+	dev.connMu.RLock()
+	conn := dev.conn
+	dev.connMu.RUnlock()
+	if conn == nil {
+		return
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -347,7 +375,7 @@ func (dev *ShellyComms) recv(ctx context.Context) {
 		default:
 		}
 
-		_, message, err := dev.conn.ReadMessage()
+		_, message, err := conn.ReadMessage()
 		if err != nil {
 			dev.log.Errorf("read: %s", err)
 			return

@@ -33,12 +33,24 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 
 	// Get devices to close when we're exiting.
 	defer func() {
+		// Close concurrently: each Close waits for the device's goroutine,
+		// and shutdown has a hard deadline.
+		var closing sync.WaitGroup
 		for _, device := range devices_v1 {
-			device.Close()
+			closing.Add(1)
+			go func() {
+				defer closing.Done()
+				device.Close()
+			}()
 		}
 		for _, device := range devices_v2 {
-			device.Close()
+			closing.Add(1)
+			go func() {
+				defer closing.Done()
+				device.Close()
+			}()
 		}
+		closing.Wait()
 	}()
 
 	discover := func(ip, hostname string) (retry bool) {
@@ -57,7 +69,7 @@ func shellyStuff(wg *sync.WaitGroup, ctx context.Context, client *bridges.Bridge
 		}
 
 		if !exists {
-			device_v1, device_v2, retry := handleDiscovery(ip, hostname, client)
+			device_v1, device_v2, retry := handleDiscovery(ctx, ip, hostname, client)
 			if retry {
 				return true
 			}
@@ -172,11 +184,11 @@ func browseOnce(ctx context.Context, entries chan<- *zeroconf.ServiceEntry) erro
 	return nil
 }
 
-func handleDiscovery(ip, hostname string, client *bridges.Bridge) (device_v1 shelly_v1.Device, device_v2 shelly_v2.Device, retry bool) {
+func handleDiscovery(ctx context.Context, ip, hostname string, client *bridges.Bridge) (device_v1 shelly_v1.Device, device_v2 shelly_v2.Device, retry bool) {
 	// Gen 1 Device API - https://shelly-api-docs.shelly.cloud/gen1
 	if strings.Contains(hostname, "shelly") {
 		rest := shelly_v1.NewRest(ip)
-		settings, err := rest.GetSettings()
+		settings, err := rest.GetSettings(ctx)
 		if err != nil {
 			log.Errorf("failed to get settings for %s: %s", ip, err)
 			return nil, nil, true
@@ -190,7 +202,7 @@ func handleDiscovery(ip, hostname string, client *bridges.Bridge) (device_v1 she
 	// Gen 2 Device API - https://shelly-api-docs.shelly.cloud/gen2
 	if strings.Contains(hostname, "ShellyPlus") {
 		rest := shelly_v2.Rest{IP: ip}
-		info, err := rest.GetShelly()
+		info, err := rest.GetShelly(ctx)
 		if err != nil {
 			log.Errorf("failed to get shelly info for %s: %s", ip, err)
 			return nil, nil, true

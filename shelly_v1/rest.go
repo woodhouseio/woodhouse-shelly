@@ -34,8 +34,8 @@ func (r *Rest) SetIP(ip string) {
 	r.ip = ip
 }
 
-func (r *Rest) GetShelly() (Shelly, error) {
-	req, err := http.NewRequest("GET", "http://"+r.ip+"/shelly", nil)
+func (r *Rest) GetShelly(ctx context.Context) (Shelly, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+r.ip+"/shelly", nil)
 	if err != nil {
 		return Shelly{}, err
 	}
@@ -58,8 +58,8 @@ func (r *Rest) GetShelly() (Shelly, error) {
 	return msg, nil
 }
 
-func (r *Rest) GetStatus() (DeviceStatus, error) {
-	req, err := http.NewRequest("GET", "http://"+r.ip+"/status", nil)
+func (r *Rest) GetStatus(ctx context.Context) (DeviceStatus, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+r.ip+"/status", nil)
 	if err != nil {
 		return DeviceStatus{}, err
 	}
@@ -82,8 +82,8 @@ func (r *Rest) GetStatus() (DeviceStatus, error) {
 	return devicestatus, nil
 }
 
-func (r *Rest) GetSettings() (DeviceSettings, error) {
-	req, err := http.NewRequest("GET", "http://"+r.ip+"/settings", nil)
+func (r *Rest) GetSettings(ctx context.Context) (DeviceSettings, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+r.ip+"/settings", nil)
 	if err != nil {
 		return DeviceSettings{}, err
 	}
@@ -106,11 +106,11 @@ func (r *Rest) GetSettings() (DeviceSettings, error) {
 	return devicesettings, nil
 }
 
-func (r *Rest) GetJSON(endpoint string, v interface{}) error {
+func (r *Rest) GetJSON(ctx context.Context, endpoint string, v interface{}) error {
 	url := "http://" + r.ip + "/" + endpoint
 	// log.Printf("GET %s", url)
 
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return err
 	}

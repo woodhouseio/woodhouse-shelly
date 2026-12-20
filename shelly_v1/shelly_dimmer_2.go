@@ -147,11 +147,11 @@ func NewShellyDimmer2(hostname, mac, ip string, client *bridges.Bridge) (*Shelly
 	dev.close = close
 
 	// Get the initial info and state.
-	err = dev.updateInfo()
+	err = dev.updateInfo(ctx)
 	if err != nil {
 		dev.log.Warnf("failed to update info: %s", err)
 	}
-	err = dev.requestAndUpdateState("")
+	err = dev.requestAndUpdateState(ctx, "")
 	if err != nil {
 		dev.log.Warnf("failed to update state: %s", err)
 	}
@@ -180,7 +180,7 @@ func (dev *ShellyDimmer2) handleRename(newName string) error {
 	defer dev.mu.Unlock()
 
 	settings := DeviceSettings{}
-	err := dev.rest.GetJSON("settings?"+url.Values{"name": {newName}}.Encode(), &settings)
+	err := dev.rest.GetJSON(context.Background(), "settings?"+url.Values{"name": {newName}}.Encode(), &settings)
 	if err != nil {
 		dev.log.Errorf("failed to rename device: %s", err)
 		return fmt.Errorf("failed to rename device: %w", err)
@@ -201,7 +201,7 @@ func (dev *ShellyDimmer2) handleUpdateStart() error {
 	}
 
 	var res map[string]any
-	err := dev.rest.GetJSON("ota?update=true", &res)
+	err := dev.rest.GetJSON(context.Background(), "ota?update=true", &res)
 	if err != nil {
 		dev.log.Errorf("failed to start update: %s", err)
 		return fmt.Errorf("failed to start update: %w", err)
@@ -221,7 +221,7 @@ func (dev *ShellyDimmer2) setLight(on *bool, brightness *int64, transition *time
 	}
 
 	dev.log.Infof("name: %s, sending request: %s", dev.dev.Info.Name.Get(), reqparams)
-	err := dev.requestAndUpdateState(reqparams)
+	err := dev.requestAndUpdateState(context.Background(), reqparams)
 	if err != nil {
 		dev.log.Errorf("failed to set state: %s", err)
 		return err
@@ -270,7 +270,7 @@ func (dev *ShellyDimmer2) run(ctx context.Context) {
 			return
 
 		case <-infoTicker.C:
-			err := dev.updateInfo()
+			err := dev.updateInfo(ctx)
 			if err != nil {
 				dev.log.Warnf("failed to update info: %s", err)
 			} else {
@@ -278,7 +278,7 @@ func (dev *ShellyDimmer2) run(ctx context.Context) {
 			}
 
 		case <-stateTicker.C:
-			err := dev.requestAndUpdateState("")
+			err := dev.requestAndUpdateState(ctx, "")
 			if err != nil {
 				dev.log.Warnf("failed to update state: %s", err)
 			} else {
@@ -291,11 +291,11 @@ func (dev *ShellyDimmer2) run(ctx context.Context) {
 	}
 }
 
-func (dev *ShellyDimmer2) updateInfo() error {
+func (dev *ShellyDimmer2) updateInfo(ctx context.Context) error {
 	dev.mu.Lock()
 	defer dev.mu.Unlock()
 
-	settings, err := dev.rest.GetSettings()
+	settings, err := dev.rest.GetSettings(ctx)
 	if err != nil {
 		// If this failed, try switching to the next IP if there is one.
 		if dev.nextIP != "" && dev.ip != dev.nextIP {
@@ -312,7 +312,7 @@ func (dev *ShellyDimmer2) updateInfo() error {
 	// the services of the root endpoint, so it is needed before the device
 	// is added.
 	var status DeviceStatusSummary
-	err = dev.rest.GetJSON("status", &status)
+	err = dev.rest.GetJSON(ctx, "status", &status)
 	if err != nil {
 		return fmt.Errorf("get status: %w", err)
 	}
@@ -376,7 +376,7 @@ func (dev *ShellyDimmer2) applyStatus(status DeviceStatusSummary) {
 	}
 }
 
-func (dev *ShellyDimmer2) requestAndUpdateState(params string) error {
+func (dev *ShellyDimmer2) requestAndUpdateState(ctx context.Context, params string) error {
 	dev.mu.Lock()
 	defer dev.mu.Unlock()
 
@@ -387,7 +387,7 @@ func (dev *ShellyDimmer2) requestAndUpdateState(params string) error {
 
 	// Get the latest state.
 	next := ShellyDimmer2State{}
-	err := dev.rest.GetJSON(endpoint, &next)
+	err := dev.rest.GetJSON(ctx, endpoint, &next)
 	if err != nil {
 		if dev.dev.Online.Online.Set(false) {
 			dev.log.Infof("went offline")

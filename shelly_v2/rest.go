@@ -1,6 +1,7 @@
 package shelly_v2
 
 import (
+	"context"
 	"encoding/json"
 	"io/ioutil"
 	"net/http"
@@ -29,8 +30,8 @@ type Shelly struct {
 	Profile    string `json:"profile"`
 }
 
-func (r Rest) GetShelly() (Shelly, error) {
-	req, err := http.NewRequest("GET", "http://"+r.IP+"/shelly", nil)
+func (r Rest) GetShelly(ctx context.Context) (Shelly, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+r.IP+"/shelly", nil)
 	if err != nil {
 		return Shelly{}, err
 	}
