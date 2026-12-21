@@ -25,17 +25,21 @@ const (
 
 // ShellyComms manages the lifecycle of device comms.
 type ShellyComms struct {
-	log   *log.Context
+	log *log.Context
+	wg  sync.WaitGroup
+
+	// ctx lasts until close is called. It covers the connection and RPC
+	// requests.
+	ctx   context.Context
 	close func()
-	wg    sync.WaitGroup
 
 	bridge *bridges.Bridge
 	dev    *bridges.Device
 	added  bool
 
+	connMu sync.RWMutex // guards ip, nextIP and conn
 	ip     string
 	nextIP string
-	connMu sync.RWMutex
 	conn   *websocket.Conn
 
 	lastBackoff     time.Time
@@ -55,9 +59,11 @@ func NewShellyComms(hostname, mac, ip string, typ clientsapi.Device_DeviceType, 
 	if err != nil {
 		return nil, fmt.Errorf("device id from mac %q: %w", mac, err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &ShellyComms{
 		log:    log.NewContext(log.DefaultLogger, hostname, log.DebugLevel),
-		close:  func() {},
+		ctx:    ctx,
+		close:  cancel,
 		bridge: client,
 		dev:    bridges.NewDevice(id, typ),
 		ip:     ip,
@@ -66,10 +72,8 @@ func NewShellyComms(hostname, mac, ip string, typ clientsapi.Device_DeviceType, 
 
 // Start connects to the device and keeps the connection up until Close.
 func (dev *ShellyComms) Start() {
-	ctx, cancel := context.WithCancel(context.Background())
-	dev.close = cancel
 	dev.wg.Add(1)
-	go dev.run(ctx)
+	go dev.run(dev.ctx)
 }
 
 func (dev *ShellyComms) Close() {
@@ -79,7 +83,27 @@ func (dev *ShellyComms) Close() {
 }
 
 func (dev *ShellyComms) SetNextIP(ip string) {
+	dev.connMu.Lock()
+	defer dev.connMu.Unlock()
 	dev.nextIP = ip
+}
+
+// addr returns the current address of the device.
+func (dev *ShellyComms) addr() string {
+	dev.connMu.RLock()
+	defer dev.connMu.RUnlock()
+	return dev.ip
+}
+
+// switchIP moves to the address given to SetNextIP, if it is a new one.
+func (dev *ShellyComms) switchIP() {
+	dev.connMu.Lock()
+	defer dev.connMu.Unlock()
+	if dev.nextIP != "" && dev.ip != dev.nextIP {
+		dev.log.Infof("switching to new ip: %s", dev.nextIP)
+		dev.ip = dev.nextIP
+		dev.nextIP = ""
+	}
 }
 
 func (dev *ShellyComms) OnConnected(handler func(config GetConfigResponse, status GetStatusResponse)) {
@@ -100,8 +124,9 @@ func (dev *ShellyComms) OnNotificationFrame(handler func(NotificationFrame)) {
 
 // requestRPC calls an RPC method and returns its result. The request is made
 // over HTTP rather than the websocket so that the response can be awaited and
-// any device-reported error returned to the caller.
-func (dev *ShellyComms) requestRPC(method string, params any) (json.RawMessage, error) {
+// any device-reported error returned to the caller. The request is aborted when
+// ctx is done.
+func (dev *ShellyComms) requestRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	payload, err := json.Marshal(RequestFrame{
 		ID:     "122",
 		Src:    "woodhouse-4",
@@ -113,7 +138,12 @@ func (dev *ShellyComms) requestRPC(method string, params any) (json.RawMessage, 
 	}
 
 	client := http.Client{Timeout: 10 * time.Second}
-	res, err := client.Post(fmt.Sprintf("http://%s/rpc", dev.ip), "application/json", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("http://%s/rpc", dev.addr()), bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -138,20 +168,20 @@ func (dev *ShellyComms) requestRPC(method string, params any) (json.RawMessage, 
 
 // RequestSetDeviceName renames the device using the Sys.SetConfig RPC method.
 func (dev *ShellyComms) RequestSetDeviceName(name string) error {
-	_, err := dev.requestRPC("Sys.SetConfig", SysSetConfig{Config: SysConfig{Device: SysDeviceConfig{Name: name}}})
+	_, err := dev.requestRPC(dev.ctx, "Sys.SetConfig", SysSetConfig{Config: SysConfig{Device: SysDeviceConfig{Name: name}}})
 	return err
 }
 
 // RequestSwitchSet turns a switch on or off using the Switch.Set RPC method.
 func (dev *ShellyComms) RequestSwitchSet(request SwitchSet) error {
-	_, err := dev.requestRPC("Switch.Set", request)
+	_, err := dev.requestRPC(dev.ctx, "Switch.Set", request)
 	return err
 }
 
 // RequestSwitchToggle toggles a switch using the Switch.Toggle RPC method and
 // returns whether it was on before.
 func (dev *ShellyComms) RequestSwitchToggle(id int) (wasOn bool, err error) {
-	result, err := dev.requestRPC("Switch.Toggle", SwitchToggle{ID: id})
+	result, err := dev.requestRPC(dev.ctx, "Switch.Toggle", SwitchToggle{ID: id})
 	if err != nil {
 		return false, err
 	}
@@ -168,13 +198,13 @@ func (dev *ShellyComms) RequestSwitchToggle(id int) (wasOn bool, err error) {
 // RequestInputSetRangeMap sets the range map of an analog input using the
 // Input.SetConfig RPC method.
 func (dev *ShellyComms) RequestInputSetRangeMap(id int, min, max float64) error {
-	_, err := dev.requestRPC("Input.SetConfig", InputSetConfig{ID: id, Config: InputConfig{RangeMap: []float64{min, max}}})
+	_, err := dev.requestRPC(dev.ctx, "Input.SetConfig", InputSetConfig{ID: id, Config: InputConfig{RangeMap: []float64{min, max}}})
 	return err
 }
 
 // RequestUpdate starts a firmware update using the Shelly.Update RPC method.
 func (dev *ShellyComms) RequestUpdate(stage string) error {
-	_, err := dev.requestRPC("Shelly.Update", ShellyUpdate{Stage: stage})
+	_, err := dev.requestRPC(dev.ctx, "Shelly.Update", ShellyUpdate{Stage: stage})
 	return err
 }
 
@@ -197,11 +227,7 @@ func (dev *ShellyComms) run(ctx context.Context) {
 			dev.log.Errorf("failed to connect: %s", err)
 
 			// If this failed, try switching to the next IP if there is one.
-			if dev.nextIP != "" && dev.ip != dev.nextIP {
-				dev.log.Infof("switching to new ip: %s", dev.nextIP)
-				dev.ip = dev.nextIP
-				dev.nextIP = ""
-			}
+			dev.switchIP()
 		} else {
 			// Receive updates and send requests.
 			dev.recv(ctx)
@@ -234,7 +260,7 @@ func (dev *ShellyComms) connect(ctx context.Context) (err error) {
 		}
 		return nc, err
 	}
-	conn, _, err := dialer.DialContext(ctx, fmt.Sprintf("ws://%s/rpc", dev.ip), nil)
+	conn, _, err := dialer.DialContext(ctx, fmt.Sprintf("ws://%s/rpc", dev.addr()), nil)
 	if stopDialWatch != nil {
 		stopDialWatch()
 	}

@@ -2,6 +2,7 @@ package shelly_v2
 
 import (
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -52,4 +53,68 @@ func TestCommsCloseDoesNotWaitForSilentDevice(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("Close took %s", d)
 	}
+}
+
+func TestCommsCloseAbortsPendingRPC(t *testing.T) {
+	addr := silentListener(t)
+	comms, err := NewShellyComms("shellytest-aabbccddeeff", "aabbccddeeff", addr, clientsapi.Device_DEVICE, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- comms.RequestSwitchSet(SwitchSet{ID: 0, On: true}) }()
+	time.Sleep(300 * time.Millisecond)
+
+	comms.Close()
+	select {
+	case err := <-errc:
+		if err == nil {
+			t.Error("expected an error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("RPC still pending after Close")
+	}
+}
+
+// refusedAddr returns a local address that nothing listens on.
+func refusedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.Close()
+	return ln.Addr().String()
+}
+
+// Discovery and user commands use the device address while the run loop
+// changes it. Run with -race.
+func TestCommsIPChangeIsSynchronised(t *testing.T) {
+	first, second := refusedAddr(t), refusedAddr(t)
+	comms, err := NewShellyComms("shellytest-aabbccddeeff", "aabbccddeeff", first, clientsapi.Device_DEVICE, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comms.Start()
+	defer comms.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	// Long enough for a failed connection, a backoff and another attempt.
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	go func() {
+		defer wg.Done()
+		for time.Now().Before(deadline) {
+			comms.SetNextIP(second)
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for time.Now().Before(deadline) {
+			_ = comms.RequestSwitchSet(SwitchSet{ID: 0, On: true})
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	wg.Wait()
 }

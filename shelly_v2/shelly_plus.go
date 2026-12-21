@@ -142,7 +142,7 @@ func (dev *ShellyPlus) onConnected(config GetConfigResponse, status GetStatusRes
 	info.Manufacturer.Set("Shelly")
 	info.SerialNumber.Set(config.System.Device.MAC)
 	info.FirmwareVersion.Set(config.System.Device.FirmwareID)
-	info.WebURL.Set("http://" + dev.shelly.ip)
+	info.WebURL.Set("http://" + dev.shelly.addr())
 	dev.shelly.dev.Online.Online.Set(true)
 	dev.shelly.dev.Online.LastSeen.Set(time.Now())
 
