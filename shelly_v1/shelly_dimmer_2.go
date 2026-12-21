@@ -46,7 +46,10 @@ type ShellyDimmer2 struct {
 	log      *log.Context
 	rest     *Rest
 	hostname string
-	ip       string
+	ip       string // guarded by mu
+
+	// nextIP has its own lock, as mu is held during requests to the device.
+	nextIPMu sync.Mutex
 	nextIP   string
 
 	bridge *bridges.Bridge
@@ -57,8 +60,12 @@ type ShellyDimmer2 struct {
 	temp   *services.DeviceTemperature // nil until the device reports a temperature
 	light  *services.Light
 
-	mu    sync.RWMutex
-	wg    sync.WaitGroup
+	mu sync.RWMutex
+	wg sync.WaitGroup
+
+	// ctx lasts until close is called. User commands use it, as their
+	// handlers are not given a context.
+	ctx   context.Context
 	close func()
 }
 
@@ -82,6 +89,7 @@ func newShellyDimmer2(hostname, mac, ip string, client *bridges.Bridge) (*Shelly
 		return nil, fmt.Errorf("device id from mac %q: %w", mac, err)
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	dev := &ShellyDimmer2{
 		log:      log.NewContext(log.DefaultLogger, hostname, log.DebugLevel),
 		rest:     NewRest(ip),
@@ -91,7 +99,8 @@ func newShellyDimmer2(hostname, mac, ip string, client *bridges.Bridge) (*Shelly
 		dev:      bridges.NewDevice(id, clientsapi.Device_DEVICE),
 		update:   services.NewUpdate(""),
 		light:    services.NewLight("", services.LightFeatureBrightness),
-		close:    func() {},
+		ctx:      ctx,
+		close:    cancel,
 	}
 
 	// Root endpoint: info and online are created with the device.
@@ -143,21 +152,18 @@ func NewShellyDimmer2(hostname, mac, ip string, client *bridges.Bridge) (*Shelly
 	}
 	dev.log.Infof("created %s", dev.dev.ID())
 
-	ctx, close := context.WithCancel(context.Background())
-	dev.close = close
-
 	// Get the initial info and state.
-	err = dev.updateInfo(ctx)
+	err = dev.updateInfo(dev.ctx)
 	if err != nil {
 		dev.log.Warnf("failed to update info: %s", err)
 	}
-	err = dev.requestAndUpdateState(ctx, "")
+	err = dev.requestAndUpdateState(dev.ctx, "")
 	if err != nil {
 		dev.log.Warnf("failed to update state: %s", err)
 	}
 
 	dev.wg.Add(1)
-	go dev.run(ctx)
+	go dev.run(dev.ctx)
 	return dev, nil
 }
 
@@ -168,9 +174,22 @@ func (dev *ShellyDimmer2) Close() {
 }
 
 func (dev *ShellyDimmer2) SetNextIP(ip string) {
-	dev.mu.Lock()
-	defer dev.mu.Unlock()
+	dev.nextIPMu.Lock()
+	defer dev.nextIPMu.Unlock()
 	dev.nextIP = ip
+}
+
+// switchIP moves to the address given to SetNextIP, if it is a new one. The
+// caller holds mu.
+func (dev *ShellyDimmer2) switchIP() {
+	dev.nextIPMu.Lock()
+	defer dev.nextIPMu.Unlock()
+	if dev.nextIP != "" && dev.ip != dev.nextIP {
+		dev.log.Infof("switching to new ip: %s", dev.nextIP)
+		dev.ip = dev.nextIP
+		dev.nextIP = ""
+		dev.rest.SetIP(dev.ip)
+	}
 }
 
 // handleRename sets the device name via the settings endpoint, which responds
@@ -180,7 +199,7 @@ func (dev *ShellyDimmer2) handleRename(newName string) error {
 	defer dev.mu.Unlock()
 
 	settings := DeviceSettings{}
-	err := dev.rest.GetJSON(context.Background(), "settings?"+url.Values{"name": {newName}}.Encode(), &settings)
+	err := dev.rest.GetJSON(dev.ctx, "settings?"+url.Values{"name": {newName}}.Encode(), &settings)
 	if err != nil {
 		dev.log.Errorf("failed to rename device: %s", err)
 		return fmt.Errorf("failed to rename device: %w", err)
@@ -201,7 +220,7 @@ func (dev *ShellyDimmer2) handleUpdateStart() error {
 	}
 
 	var res map[string]any
-	err := dev.rest.GetJSON(context.Background(), "ota?update=true", &res)
+	err := dev.rest.GetJSON(dev.ctx, "ota?update=true", &res)
 	if err != nil {
 		dev.log.Errorf("failed to start update: %s", err)
 		return fmt.Errorf("failed to start update: %w", err)
@@ -221,7 +240,7 @@ func (dev *ShellyDimmer2) setLight(on *bool, brightness *int64, transition *time
 	}
 
 	dev.log.Infof("name: %s, sending request: %s", dev.dev.Info.Name.Get(), reqparams)
-	err := dev.requestAndUpdateState(context.Background(), reqparams)
+	err := dev.requestAndUpdateState(dev.ctx, reqparams)
 	if err != nil {
 		dev.log.Errorf("failed to set state: %s", err)
 		return err
@@ -298,12 +317,7 @@ func (dev *ShellyDimmer2) updateInfo(ctx context.Context) error {
 	settings, err := dev.rest.GetSettings(ctx)
 	if err != nil {
 		// If this failed, try switching to the next IP if there is one.
-		if dev.nextIP != "" && dev.ip != dev.nextIP {
-			dev.log.Infof("switching to new ip: %s", dev.nextIP)
-			dev.ip = dev.nextIP
-			dev.nextIP = ""
-			dev.rest.SetIP(dev.ip)
-		}
+		dev.switchIP()
 
 		return err
 	}
